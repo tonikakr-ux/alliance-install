@@ -30,10 +30,16 @@ create table if not exists public.sites (
   created_at timestamptz not null default now()
 );
 
+-- поділ об'єкта на зони: [{id, name, team: [user_id…]}], порядок у масиві = порядок у списку.
+-- Задача посилається на зону через doc.zone_id; права ті самі, що й на об'єкт.
+alter table public.sites add column if not exists zones_enabled boolean not null default false;
+alter table public.sites add column if not exists zones jsonb not null default '[]'
+  check (jsonb_typeof(zones) = 'array');
+
 create sequence if not exists public.task_seq start 101;
 
 -- doc: title, desc, tech, instr, siteNotes, cat, prio, start, due, blocked,
---      checklist [{id, t, d}], comments [{id, type, u, text, ts}]
+--      zone_id, checklist [{id, t, d}], comments [{id, type, u, text, ts}]
 create table if not exists public.tasks (
   id         text primary key default ('AI-' || nextval('public.task_seq')) check (id ~ '^AI-[0-9]+$'),
   status     text not null default 'planned'
