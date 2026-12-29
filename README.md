@@ -15,7 +15,7 @@
 ## Перше налаштування Supabase
 
 1. **База.** [SQL Editor](https://supabase.com/dashboard/project/tcfovndjpkmjclrcfraw/sql/new) → вставте весь `schema.sql` → **Run**. Файл можна запускати повторно, дані він не видаляє.
-2. **Email без підтвердження.** Authentication → Sign In / Providers → Email → вимкніть **Confirm email** → Save. Вбудована пошта Supabase призначена лише для тестів, тому листи команді без власного SMTP можуть не дійти.
+2. **Email без підтвердження.** [Authentication → Sign In / Providers](https://supabase.com/dashboard/project/tcfovndjpkmjclrcfraw/auth/providers) → Email → вимкніть **Confirm email** → Save. Вбудована пошта Supabase призначена лише для тестів, тому листи команді без власного SMTP можуть не дійти.
 3. **Перший адмін.** Зареєструйтеся в застосунку, потім виконайте в SQL Editor зі своїм email:
 
    ```sql
