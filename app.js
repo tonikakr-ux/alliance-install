@@ -91,7 +91,6 @@ const people = t => [...new Set([t.owner, ...t.team])].filter(id=>UM[id]);
 const isOver = t => t.due && t.status!=='done' && dd(t.due) < 0;
 const ckDone = t => t.checklist.filter(c=>c.d).length;
 const prioW = t => (PR[t.prio]||PR.medium).w;
-const safeUrl = u => /^https?:\/\//i.test(u) ? u : '';
 
 /* права: ті самі правила, що й у schema.sql; база перевіряє їх незалежно від інтерфейсу */
 const myRole = () => UM[S.me] ? UM[S.me].role : 'installer';
@@ -102,7 +101,7 @@ const canWork = t => canManage() || t.owner===S.me || t.team.includes(S.me);
 /* ------------------------------------------------------------------ */
 /*  База: рядки таблиць ↔ об'єкти інтерфейсу                           */
 /* ------------------------------------------------------------------ */
-const SITE_COL = {n:'name', adr:'address', client:'client', contact:'contact', phone:'phone', link:'link', notes:'notes'};
+const SITE_COL = {n:'name', adr:'address', client:'client', contact:'contact', phone:'phone', notes:'notes'};
 const TASK_DOC = {title:'', desc:'', tech:'', instr:'', siteNotes:'', cat:'other', prio:'medium', start:'', due:'', blocked:null};
 const FROM = {
   tasks: r => Object.assign({}, TASK_DOC, r.doc, {
@@ -400,30 +399,13 @@ const anyFilter = () => nFilters()>0 || !!S.q;
 /*  Рендер: сайдбар, вкладки, фільтри                                  */
 /* ------------------------------------------------------------------ */
 function renderSide(){
-  const act = DB.tasks.filter(t=>t.status!=='done');
-  const over = act.filter(isOver).length, blk = act.filter(t=>t.blocked).length;
-  const visits = act.filter(t=>t.start && dd(t.start)>=0 && dd(t.start)<=1).sort((a,b)=>a.start.localeCompare(b.start));
   const me = UM[S.me];
   $('#topMe').innerHTML = av(S.me,'md');
-  const scroll = $('#side .side-scroll') ? $('#side .side-scroll').scrollTop : 0;
   $('#side').innerHTML = `
   ${brandHtml}
   <div class="ws">${ic('wrench','sm')}<span>Простір: <b>Монтаж і сервіс</b></span></div>
-  <div class="side-scroll">
-    <div class="s-h">Огляд</div>
-    <div class="s-row" data-act="quickF" data-v="progress"><span class="dot" style="background:${ST.progress.c}"></span>У роботі<span class="n">${act.filter(t=>t.status==='progress').length}</span></div>
-    <div class="s-row" data-act="quickF" data-v="review"><span class="dot" style="background:${ST.review.c}"></span>Чекають перевірки<span class="n">${act.filter(t=>t.status==='review').length}</span></div>
-    <div class="s-row ${S.f.date==='overdue'?'on':''}" data-act="quickF" data-v="overdue">${ic('alert','sm')}Прострочено<span class="n ${over?'bad':''}">${over}</span></div>
-    <div class="s-row ${S.f.blocked?'on':''}" data-act="quickF" data-v="blocked">${ic('lock','sm')}Заблоковано<span class="n ${blk?'bad':''}">${blk}</span></div>
-
-    <div class="s-h">Початок робіт · сьогодні й завтра</div>
-    ${visits.length? visits.map(t=>{ const s = site(t.site); return `<div class="visit" data-act="open" data-id="${t.id}"><div><div class="t">${fmtD(t.start)}</div><div class="b">${dd(t.start)===0?'сьогодні':'завтра'}</div></div><div style="min-width:0"><div class="a">${esc(s?s.n:'Без об’єкта')}</div><div class="b">${esc(t.title)}</div></div></div>`; }).join('') : `<div class="hint" style="padding:4px 8px">Немає задач на старт</div>`}
-
-    <div class="s-h">Навантаження команди</div>
-    ${USERS.map(u=>{ const n = load(u.id); const p = Math.min(100, n/CAPACITY*100); return `<div class="s-row ${S.f.users.length===1&&S.f.users[0]===u.id?'on':''}" data-act="userF" data-v="${u.id}" title="${esc(u.r)}">${av(u.id)}<div class="load"><div class="nm"><span>${esc(shortName(u))}</span><span>${n}/${CAPACITY}</span></div><div class="bar"><i class="${n>CAPACITY?'over':n>=CAPACITY-1?'hi':''}" style="width:${p}%"></i></div></div></div>`; }).join('')}
-  </div>
+  <div class="spacer"></div>
   <div class="me" data-act="meMenu" title="Профіль і вихід">${av(me.id,'md')}<div style="min-width:0"><div class="nm">${esc(me.n)}</div><div class="rl">${esc(me.r)}</div></div><span class="spacer"></span>${ic('down','sm')}</div>`;
-  $('#side .side-scroll').scrollTop = scroll;
 }
 const load = id => DB.tasks.filter(t=>['planned','ready','progress','review'].includes(t.status) && people(t).includes(id)).length;
 
@@ -706,7 +688,6 @@ function taskDrawer(dr){
           ${s.adr?`<div class="ln">${ic('pin','sm')}<span>${esc(s.adr)}</span></div>`:''}
           ${s.client||s.contact?`<div class="ln">${ic('user','sm')}<span>${esc(s.client||s.contact)}${s.client&&s.contact&&s.contact!==s.client?`<br><span class="hint">${esc(s.contact)}</span>`:''}</span></div>`:''}
           ${s.phone?`<div class="ln">${ic('phone','sm')}<a href="tel:${esc(s.phone.replace(/[^\d+]/g,''))}">${esc(s.phone)}</a></div>`:''}
-          ${safeUrl(s.link)?`<div class="ln">${ic('link','sm')}<a href="${esc(s.link)}" target="_blank" rel="noopener">Відкрити на мапі</a></div>`:''}
           ${s.notes?`<div class="ln" style="align-items:flex-start;color:var(--mute);font-size:12px">${ic('alert','sm')}<span>${esc(s.notes)}</span></div>`:''}
         </div>`:''}
       </div>
@@ -739,7 +720,7 @@ function siteDrawer(dr){
   <div class="dr-b" style="grid-template-columns:1fr"><div class="dr-main">
     <textarea class="ttl-in" rows="1" data-s="n" ${ro}>${esc(s.n)}</textarea>
     <div class="sec"><div class="sec-b">
-      ${F2('adr','Адреса')}${F2('client','Клієнт')}${F2('contact','Контактна особа')}${F2('phone','Телефон',M?'+38 0__ ___ __ __':'')}${F2('link','Посилання',M?'https://…':'')}
+      ${F2('adr','Адреса')}${F2('client','Клієнт')}${F2('contact','Контактна особа')}${F2('phone','Телефон',M?'+38 0__ ___ __ __':'')}
       <div class="fld" style="margin-top:8px"><label>Примітки</label><textarea class="ta" rows="2" data-s="notes" placeholder="${M?'Доступ, графік робіт, особливості…':'—'}" ${ro}>${esc(s.notes)}</textarea></div>
     </div></div>
     ${list('Активні задачі', act, 'Немає активних задач')}
@@ -991,7 +972,6 @@ document.addEventListener('click', e=>{
     case 'fdate': S.f.date = v; closePop(); renderAll(); break;
     case 'toggleBlocked': S.f.blocked = !S.f.blocked; renderAll(); break;
     case 'clearF': S.f = noFilters(); S.q=''; $('#q').value=''; renderAll(); break;
-    case 'quickF': if(v==='overdue') S.f.date = S.f.date==='overdue'?'all':'overdue'; else if(v==='blocked') S.f.blocked = !S.f.blocked; else { S.view='board'; saveUi(); setTimeout(()=>{ const c = document.querySelector(`.col[data-status="${v}"]`); c && c.scrollIntoView({behavior:'smooth', inline:'center', block:'nearest'}); }, 30); } renderAll(); break;
     case 'userF': S.f.users = (S.f.users.length===1 && S.f.users[0]===v && !el.dataset.go) ? [] : [v]; if(el.dataset.go){ S.view = el.dataset.go; saveUi(); } renderAll(); break;
     // дошка
     case 'quick': S.quick = v; renderView(); break;
