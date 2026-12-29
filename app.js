@@ -68,7 +68,7 @@ const UI_KEY = 'alliance-crm-ui';
 let sb = null;
 let DB = {sites:[], tasks:[]};
 let USERS = [], UM = {};
-const noFilters = () => ({users:[], sites:[], cats:[], prios:[], date:'all', blocked:false});
+const noFilters = () => ({users:[], sites:[], zones:[], cats:[], prios:[], date:'all', blocked:false});
 const S = {
   view:'board', me:null, q:'', f:noFilters(),
   open:null, openSite:null, quick:null, stale:false,
@@ -92,6 +92,12 @@ const isOver = t => t.due && t.status!=='done' && dd(t.due) < 0;
 const ckDone = t => t.checklist.filter(c=>c.d).length;
 const prioW = t => (PR[t.prio]||PR.medium).w;
 
+/* зони: один рівень усередині об'єкта; задача посилається на зону через zone_id.
+   Якщо зону видалено або поділ вимкнено, задача просто лишається загальною по об'єкту */
+const zonesOf = s => s && s.zonesOn ? s.zones : [];
+const zoneOf = t => t.zone_id ? zonesOf(site(t.site)).find(z=>z.id===t.zone_id) : undefined;
+const zoneTeam = z => z.team.filter(id=>UM[id]);
+
 /* права: ті самі правила, що й у schema.sql; база перевіряє їх незалежно від інтерфейсу */
 const myRole = () => UM[S.me] ? UM[S.me].role : 'installer';
 const isAdmin = () => myRole()==='admin';
@@ -101,14 +107,16 @@ const canWork = t => canManage() || t.owner===S.me || t.team.includes(S.me);
 /* ------------------------------------------------------------------ */
 /*  База: рядки таблиць ↔ об'єкти інтерфейсу                           */
 /* ------------------------------------------------------------------ */
-const SITE_COL = {n:'name', adr:'address', client:'client', contact:'contact', phone:'phone', notes:'notes'};
-const TASK_DOC = {title:'', desc:'', tech:'', instr:'', siteNotes:'', cat:'other', prio:'medium', start:'', due:'', blocked:null};
+const SITE_COL = {n:'name', adr:'address', client:'client', contact:'contact', phone:'phone', notes:'notes', zonesOn:'zones_enabled', zones:'zones'};
+const TASK_DOC = {title:'', desc:'', tech:'', instr:'', siteNotes:'', cat:'other', prio:'medium', start:'', due:'', blocked:null, zone_id:''};
 const FROM = {
   tasks: r => Object.assign({}, TASK_DOC, r.doc, {
     id:r.id, status:r.status, owner:r.owner||'', team:r.team||[], site:r.site_id||'', position:r.position, rev:r.rev,
     created:iso(new Date(r.created_at)), checklist:r.doc.checklist||[], comments:r.doc.comments||[],
   }),
-  sites: r => Object.assign({id:r.id, rev:r.rev, created:r.created_at}, Object.fromEntries(Object.entries(SITE_COL).map(([k,c])=>[k, r[c]||'']))),
+  sites: r => Object.assign({id:r.id, rev:r.rev, created:r.created_at}, Object.fromEntries(Object.entries(SITE_COL).map(([k,c])=>[k, r[c]||''])), {
+    zonesOn:!!r.zones_enabled, zones:(Array.isArray(r.zones)?r.zones:[]).map(z=>({id:String(z.id), name:String(z.name||''), team:Array.isArray(z.team)?z.team:[]})),
+  }),
 };
 const taskNo = t => +t.id.slice(3);
 function sortDb(){
@@ -181,12 +189,13 @@ function flushOne(k){
     return true;
   });
 }
+const patchSite = (s, p) => { Object.assign(s, p); queueText('sites', s.id, p); flushOne(keyOf('sites', s.id)); };
 function flushText(){ Object.keys(TEXT).forEach(flushOne); }
 
 function errText(e){
   const m = (e && e.message) || '';
   if(isNet(e)) return 'Немає зв’язку з базою. Зміну не збережено.';
-  if(e.code==='PGRST205' || e.code==='PGRST202' || e.code==='42P01') return 'База ще не налаштована: запустіть schema.sql у Supabase → SQL Editor.';
+  if(e.code==='PGRST205' || e.code==='PGRST202' || e.code==='42P01' || e.code==='PGRST204') return 'Базу треба оновити: запустіть schema.sql у Supabase → SQL Editor.';
   if(e.code==='23503') return 'На цьому об’єкті є задачі, тому видалити його не можна.';
   if(/[а-яіїєґ]/i.test(m)) return m; // повідомлення зі schema.sql
   if(e.code==='42501') return 'Недостатньо прав для цієї дії.';
@@ -384,16 +393,21 @@ function filtered(list = DB.tasks){
   return list.filter(t=>{
     if(f.users.length && !people(t).some(u=>f.users.includes(u)) && !(f.users.includes('none') && !people(t).length)) return false;
     if(f.sites.length && !f.sites.includes(t.site||'none')) return false;
+    if(f.zones.length && !f.zones.includes((zoneOf(t)||{id:'none'}).id)) return false;
     if(f.cats.length && !f.cats.includes(t.cat)) return false;
     if(f.prios.length && !f.prios.includes(t.prio)) return false;
     if(f.blocked && !t.blocked) return false;
     if(!passDate(t)) return false;
-    if(q){ const s = site(t.site); const hay = (t.id+' '+t.title+' '+t.desc+' '+(s?s.n+' '+s.adr+' '+s.client:'')+' '+people(t).map(u=>UM[u].n).join(' ')).toLowerCase(); if(!q.split(/\s+/).every(w=>hay.includes(w))) return false; }
+    if(q){ const s = site(t.site); const hay = (t.id+' '+t.title+' '+t.desc+' '+(s?s.n+' '+s.adr+' '+s.client:'')+' '+(zoneOf(t)||{name:''}).name+' '+people(t).map(u=>UM[u].n).join(' ')).toLowerCase(); if(!q.split(/\s+/).every(w=>hay.includes(w))) return false; }
     return true;
   });
 }
-const nFilters = () => { const f = S.f; return f.users.length+f.sites.length+f.cats.length+f.prios.length+(f.date!=='all'?1:0)+(f.blocked?1:0); };
+const nFilters = () => { const f = S.f; return f.users.length+f.sites.length+f.zones.length+f.cats.length+f.prios.length+(f.date!=='all'?1:0)+(f.blocked?1:0); };
 const anyFilter = () => nFilters()>0 || !!S.q;
+
+/* [id, назва об'єкта, назва зони]; якщо вибрано об'єкти — лише їхні зони та вже вибрані */
+const zoneOpts = () => DB.sites.flatMap(s=>zonesOf(s).filter(z=>!S.f.sites.length || S.f.sites.includes(s.id) || S.f.zones.includes(z.id)).map(z=>[z.id, s.n, z.name]));
+function pruneZones(){ const ids = new Set(DB.sites.flatMap(s=>zonesOf(s).map(z=>z.id))); S.f.zones = S.f.zones.filter(id=>id==='none' ? ids.size : ids.has(id)); }
 
 /* ------------------------------------------------------------------ */
 /*  Рендер: сайдбар, вкладки, фільтри                                  */
@@ -423,6 +437,7 @@ function renderFbar(){
     <div class="fbar-desktop">
     ${chip('users','Співробітник','user')}
     ${chip('sites','Об’єкт','pin')}
+    ${zoneOpts().length||S.f.zones.length?chip('zones','Зона','grid'):''}
     ${chip('cats','Категорія','list')}
     ${chip('prios','Пріоритет','flag')}
     <button class="chip ${f.date!=='all'?'on':''}" data-act="fpop" data-k="date">${ic('cal','sm')}${f.date==='all'?'Дата':DATE_OPTS.find(o=>o[0]===f.date)[1]}${ic('down','xs')}</button>
@@ -443,7 +458,7 @@ const count = fn => DB.tasks.filter(fn).length;
 function sheetChips(k, options, single){
   return `<div class="fopt-row">${options.map(([v,l,c])=>{
     const on = single ? S.f[k]===v : S.f[k].includes(v);
-    return `<button class="chip ${on?'on':''}" data-act="${single?'sDate':'sToggle'}" data-k="${k}" data-v="${v}">${esc(l)}${c!=null?` <span class="hint">${c}</span>`:''}</button>`;
+    return `<button class="chip ${on?'on':''}" data-act="${single?'sDate':'sToggle'}" data-k="${k}" data-v="${esc(v)}">${esc(l)}${c!=null?` <span class="hint">${c}</span>`:''}</button>`;
   }).join('')}</div>`;
 }
 function renderSheet(){
@@ -452,6 +467,7 @@ function renderSheet(){
   const cats = CATS.map(c=>[c.k, c.n, count(t=>t.cat===c.k)]);
   const prios = PRIOS.map(p=>[p.k, p.n, count(t=>t.prio===p.k)]);
   const sites = DB.sites.map(s=>[s.id, s.n, count(t=>t.site===s.id)]).concat([['none','Без об’єкта', count(t=>!t.site)]]);
+  const zones = zoneOpts().map(([id,sn,zn])=>[id, sn+' · '+zn, count(t=>(zoneOf(t)||{}).id===id)]);
   const scroll = $('#sheet .sheet-b') ? $('#sheet .sheet-b').scrollTop : 0;
   $('#sheet').innerHTML = `
     <span class="sheet-grip"></span>
@@ -459,6 +475,7 @@ function renderSheet(){
     <div class="sheet-b">
       <div class="sheet-grp"><h5>Співробітник</h5>${sheetChips('users', users)}</div>
       ${DB.sites.length?`<div class="sheet-grp"><h5>Об’єкт</h5>${sheetChips('sites', sites)}</div>`:''}
+      ${zones.length?`<div class="sheet-grp"><h5>Зона</h5>${sheetChips('zones', zones.concat([['none','Без зони', count(t=>!zoneOf(t))]]))}</div>`:''}
       <div class="sheet-grp"><h5>Категорія</h5>${sheetChips('cats', cats)}</div>
       <div class="sheet-grp"><h5>Пріоритет</h5>${sheetChips('prios', prios)}</div>
       <div class="sheet-grp"><h5>Дедлайн</h5>${sheetChips('date', DATE_OPTS, true)}</div>
@@ -476,21 +493,22 @@ function filterPop(k){
   if(k==='date') return `<div class="ph2">Дедлайн</div>`+DATE_OPTS.map(([v,n])=>`<div class="opt" data-act="fdate" data-v="${v}"><span class="rad ${f.date===v?'on':''}"></span>${n}<small>${count(t=>passDate(t,v))}</small></div>`).join('');
   if(k==='users') opts = USERS.map(u=>[u.id, `${av(u.id)}<span>${esc(u.n)}</span>`, count(t=>people(t).includes(u.id))]).concat([['none','<span class="av none">'+ic('user','xs')+'</span><span>Не призначено</span>', count(t=>!people(t).length)]]);
   if(k==='sites') opts = DB.sites.map(s=>[s.id, `${ic('pin','sm')}<span>${esc(s.n)}</span>`, count(t=>t.site===s.id)]).concat([['none',`${ic('pin','sm')}<span style="color:var(--mute)">Без об’єкта</span>`, count(t=>!t.site)]]);
+  if(k==='zones') opts = zoneOpts().map(([id,sn,zn])=>[id, `${ic('grid','sm')}<span>${esc(zn)}<br><span class="hint">${esc(sn)}</span></span>`, count(t=>(zoneOf(t)||{}).id===id)]).concat([['none',`${ic('grid','sm')}<span style="color:var(--mute)">Без зони</span>`, count(t=>!zoneOf(t))]]);
   if(k==='cats') opts = CATS.map(c=>[c.k, `<span class="dot" style="background:${c.c}"></span><span>${c.n}</span>`, count(t=>t.cat===c.k)]);
   if(k==='prios') opts = PRIOS.map(p=>[p.k, `${prioIc(p.k)}<span>${p.n}</span>`, count(t=>t.prio===p.k)]);
-  const head = {users:'Співробітник',sites:'Об’єкт',cats:'Категорія',prios:'Пріоритет'}[k];
-  return `<div class="ph2">${head}</div>`+opts.map(([v,h,n])=>`<div class="opt" data-act="ftoggle" data-k="${k}" data-v="${v}"><span class="cb ${f[k].includes(v)?'on':''}">${ic('check')}</span>${h}<small>${n}</small></div>`).join('') + (f[k].length?`<div class="pop-sep"></div><div class="opt" data-act="fclear" data-k="${k}" style="color:var(--mute)">${ic('x','sm')}Очистити</div>`:'');
+  const head = {users:'Співробітник',sites:'Об’єкт',zones:'Зона',cats:'Категорія',prios:'Пріоритет'}[k];
+  return `<div class="ph2">${head}</div>`+opts.map(([v,h,n])=>`<div class="opt" data-act="ftoggle" data-k="${k}" data-v="${esc(v)}"><span class="cb ${f[k].includes(v)?'on':''}">${ic('check')}</span>${h}<small>${n}</small></div>`).join('') + (f[k].length?`<div class="pop-sep"></div><div class="opt" data-act="fclear" data-k="${k}" style="color:var(--mute)">${ic('x','sm')}Очистити</div>`:'');
 }
 
 /* ------------------------------------------------------------------ */
 /*  Kanban                                                             */
 /* ------------------------------------------------------------------ */
 function card(t){
-  const s = site(t.site), cd = ckDone(t), ct = t.checklist.length, cc = t.comments.length;
+  const s = site(t.site), z = zoneOf(t), cd = ckDone(t), ct = t.checklist.length, cc = t.comments.length;
   return `<article class="card ${t.blocked?'is-blocked':''} ${t.status==='done'?'is-done':''}" draggable="${canWork(t)}" data-id="${t.id}" data-act="open">
     <div class="c-top"><span class="tid">${t.id}</span>${prioIc(t.prio)}<span class="spacer"></span>${catTag(t.cat)}</div>
     <h4>${esc(t.title)}</h4>
-    <div class="c-site">${ic('pin','xs')}<span>${s?esc(s.n):'<i>Без об’єкта</i>'}</span></div>
+    <div class="c-site">${ic('pin','xs')}<span>${s?esc(s.n):'<i>Без об’єкта</i>'}</span>${z?`<span class="zlab" title="Зона: ${esc(z.name)}">${esc(z.name)}</span>`:''}</div>
     ${t.blocked?`<div class="blocknote">${ic('lock','xs')}<span><b>Заблоковано:</b> ${esc(t.blocked)}</span></div>`:''}
     <div class="c-foot">
       ${dueChip(t)}
@@ -522,12 +540,12 @@ function renderBoard(){
 /*  Мої задачі                                                         */
 /* ------------------------------------------------------------------ */
 function row(t){
-  const s = site(t.site);
+  const s = site(t.site), z = zoneOf(t);
   return `<div class="row" data-act="open" data-id="${t.id}">
     <span title="${ST[t.status].n}">${sIcon(t.status)}</span>
     <span class="tid">${t.id}</span>
     <span class="ttl">${t.blocked?`<span style="color:var(--bad);display:flex" title="${esc(t.blocked)}">${ic('lock','sm')}</span>`:''}<span>${esc(t.title)}</span></span>
-    <span class="st">${s?esc(s.n):'—'}</span>
+    <span class="st">${s?esc(s.n):'—'}${z?' · '+esc(z.name):''}</span>
     <span>${catTag(t.cat)}</span>
     <span>${dueChip(t)||'<span class="hint">—</span>'}</span>
     <span style="display:flex;align-items:center;gap:8px;justify-content:flex-end">${prioIc(t.prio)}<span class="avs" style="margin:0">${avStack(people(t),2)}</span></span>
@@ -573,6 +591,7 @@ function renderSites(){
       return `<div class="site" data-act="openSite" data-id="${s.id}">
         <div class="site-h"><div class="site-ic">${ic('bld')}</div><div style="min-width:0;flex:1"><h3>${esc(s.n)}</h3><div class="adr">${esc(s.adr)}</div></div>${issues?`<span class="due over" title="Прострочені або заблоковані задачі">${ic('alert','xs')}${issues}</span>`:''}</div>
         <dl class="kv"><dt>Клієнт</dt><dd>${esc(s.client)||'—'}</dd><dt>Контакт</dt><dd>${esc(s.contact)||'—'}</dd><dt>Телефон</dt><dd>${esc(s.phone)||'—'}</dd><dt>Найближче</dt><dd>${next?`${esc(next.title)} · <b style="font-weight:600">${dueLabel(next.due)}</b>`:'—'}</dd></dl>
+        ${zonesOf(s).length?`<div class="szones">${zonesOf(s).map(z=>{ const zt = ts.filter(t=>t.zone_id===z.id), zd = zt.filter(t=>t.status==='done').length, tm = zoneTeam(z); return `<div class="szone"><span class="nm" title="${esc(z.name)}">${esc(z.name)}</span><span class="prog"><i style="width:${zt.length?zd/zt.length*100:0}%"></i></span><span class="c" title="Завершено ${zd} з ${zt.length}">${zd}/${zt.length}</span><span class="avs" style="margin:0">${tm.length?avStack(tm,3):''}</span></div>`; }).join('')}</div>`:''}
         <div class="mini-st">${STATUSES.filter(st=>st.k!=='done').map(st=>{const n = ts.filter(t=>t.status===st.k).length; return n?`<span class="tag" style="background:${st.c}14;color:${st.c==='#9AA0B8'?'#6B7290':st.c}"><span class="dot" style="background:${st.c}"></span>${st.n} ${n}</span>`:'';}).join('')}</div>
         <div class="site-f"><span><b>${act}</b> активних</span><span><b>${done}</b> завершено</span><div class="prog"><i style="width:${ts.length?done/ts.length*100:0}%"></i></div><span class="avs" style="margin:0">${ppl.length?avStack(ppl,4):''}</span></div>
       </div>`; }).join('')}</div>`
@@ -615,7 +634,7 @@ function renderDrawer(){
   const dr = $('#drawer'), same = dr.dataset.key===drawerKey(), a = document.activeElement;
   // набране в полях «коментар» і «підзадача», фокус і прокрутка переживають перерендер
   const keep = same ? ['cmtIn','ckIn'].map(id=>[id, $('#'+id) ? $('#'+id).value : '']) : [];
-  const focus = same && dr.contains(a) && (a.id ? '#'+a.id : a.dataset.f ? `[data-f="${a.dataset.f}"]` : a.dataset.s ? `[data-s="${a.dataset.s}"]` : null);
+  const focus = same && dr.contains(a) && (a.id ? '#'+a.id : a.dataset.f ? `[data-f="${a.dataset.f}"]` : a.dataset.s ? `[data-s="${a.dataset.s}"]` : a.dataset.z ? `[data-z="${CSS.escape(a.dataset.z)}"]` : null);
   let sel = null; try { sel = [a.selectionStart, a.selectionEnd]; } catch(e){}
   const scroll = same && dr.querySelector('.dr-b') ? dr.querySelector('.dr-b').scrollTop : 0;
   S.stale = false;
@@ -684,6 +703,7 @@ function taskDrawer(dr){
       </div>
       <div class="side-sec"><h5>Об’єкт ${s?`<span class="link" data-act="openSite" data-id="${s.id}" style="text-transform:none;letter-spacing:0;font-size:12px">Відкрити</span>`:''}</h5>
         <select class="sel" data-f="site" style="margin-bottom:8px" ${dis}><option value="">— Без об’єкта —</option>${opts(DB.sites,t.site,'id','n')}</select>
+        ${zonesOf(s).length?`<div class="prow" style="margin-bottom:8px"><span>Зона</span><select class="sel" data-f="zone_id" ${dis}><option value="">— Без зони —</option>${opts(zonesOf(s),(zoneOf(t)||{}).id,'id','name')}</select></div>`:''}
         ${s?`<div class="sitecard"><div class="nm">${esc(s.n)}</div>
           ${s.adr?`<div class="ln">${ic('pin','sm')}<span>${esc(s.adr)}</span></div>`:''}
           ${s.client||s.contact?`<div class="ln">${ic('user','sm')}<span>${esc(s.client||s.contact)}${s.client&&s.contact&&s.contact!==s.client?`<br><span class="hint">${esc(s.contact)}</span>`:''}</span></div>`:''}
@@ -723,21 +743,71 @@ function siteDrawer(dr){
       ${F2('adr','Адреса')}${F2('client','Клієнт')}${F2('contact','Контактна особа')}${F2('phone','Телефон',M?'+38 0__ ___ __ __':'')}
       <div class="fld" style="margin-top:8px"><label>Примітки</label><textarea class="ta" rows="2" data-s="notes" placeholder="${M?'Доступ, графік робіт, особливості…':'—'}" ${ro}>${esc(s.notes)}</textarea></div>
     </div></div>
-    ${list('Активні задачі', act, 'Немає активних задач')}
+    ${zonesBlock(s, M, ts)}
+    ${zonesOf(s).length ? groupedTasks(s, act, line) : list('Активні задачі', act, 'Немає активних задач')}
     ${list('Завершені задачі', done, 'Ще немає')}
   </div></div>`;
   return true;
 }
+/* ---- Зони об'єкта ---- */
+const ZONE_TPL = {
+  floors:{n:'По поверхах', z:['1-й поверх','2-й поверх','3-й поверх'], re:/^\d+-й поверх$/},
+  zones:{n:'По зонах', z:['Зона 1','Зона 2'], re:/^Зона \d+$/},
+  tasks:{n:'По задачах', z:['Кондиціювання','Вентиляція'], re:/^(Кондиціювання|Вентиляція)$/},
+  manual:{n:'Вручну', z:[], re:/^/},
+};
+function zonesBlock(s, M, ts){
+  if(!M && !zonesOf(s).length) return '';
+  const cur = s.zones.length ? Object.keys(ZONE_TPL).find(k=>s.zones.every(z=>ZONE_TPL[k].re.test(z.name))) : '';
+  const rows = s.zones.map(z=>{ const tm = zoneTeam(z), n = ts.filter(t=>t.zone_id===z.id).length, id = esc(z.id);
+    return `<div class="urow" data-zrow="${id}">${M?`<span class="grip" draggable="true" title="Перетягніть, щоб змінити порядок">${ic('grip','sm')}</span>`:''}
+      <input class="inp zname" data-z="${id}" value="${esc(z.name)}" maxlength="80" aria-label="Назва зони" ${M?'':'readonly'}>
+      ${n?`<span class="hint">${n} ${plural(n,'задача','задачі','задач')}</span>`:''}
+      ${M?`<button class="teambtn" data-act="zTeam" data-v="${id}" title="Команда зони">${tm.length?`<span class="avs">${avStack(tm,4)}</span>`:'<span class="link">+ команда</span>'}</button>
+      <button class="rowdel" style="opacity:1" data-act="zDel" data-v="${id}" title="Видалити зону">${ic('x','sm')}</button>`:`<span class="avs">${tm.length?avStack(tm,4):''}</span>`}</div>`; }).join('');
+  return `<div class="sec zones">
+    ${M?`<button class="sec-h ztgl" data-act="zToggle" role="switch" aria-checked="${s.zonesOn}">${ic('grid','sm')}<h4>Розділити об’єкт на зони</h4><span class="r"><span class="tgl ${s.zonesOn?'':'off'}"></span></span></button>`
+       :`<div class="sec-h">${ic('grid','sm')}<h4>Зони</h4><span class="meta">${s.zones.length}</span></div>`}
+    ${s.zonesOn?`<div class="sec-b">${M?`<div class="hint" style="font-size:12px;margin-bottom:10px">Поверхи, приміщення, фронти робіт — кожну зону веде своя команда.</div>
+      <div class="ftpl">${Object.entries(ZONE_TPL).map(([k,v])=>`<button class="chip ${cur===k?'on':''}" data-act="zTpl" data-v="${k}">${v.n}</button>`).join('')}</div>`:''}
+      <div id="zoneList">${rows}</div>
+      ${M?`<button class="btn btn-g sm" data-act="zAdd" style="color:var(--brand)">${ic('plus','sm')}Додати зону</button>`:''}</div>`:''}
+  </div>`;
+}
+function groupedTasks(s, act, line){
+  const rest = act.filter(t=>!zoneOf(t));
+  const grp = (name, arr, tm) => `<div class="zgrp"><div class="gh"><span>${esc(name)}</span><span class="cnt">${arr.length}</span><span class="ln"></span><span class="avs" style="margin:0">${tm.length?avStack(tm,4):''}</span></div>${arr.map(line).join('')||'<div class="hint" style="padding:4px 16px 10px">Немає активних задач</div>'}</div>`;
+  return `<div class="sec"><div class="sec-h"><h4>Активні задачі</h4><span class="meta">${act.length}</span></div>${zonesOf(s).map(z=>grp(z.name, act.filter(t=>t.zone_id===z.id), zoneTeam(z))).join('')}${rest.length?grp('Без зони', rest, []):''}</div>`;
+}
+function addZone(s){
+  const z = {id:uid(), name:'Нова зона', team:[]};
+  patchSite(s, {zones:[...s.zones, z]}); renderAll();
+  const el = document.querySelector(`[data-z="${z.id}"]`); if(el){ el.focus(); el.select(); }
+}
+function applyZoneTpl(s, k){
+  if(k==='manual'){ if(!s.zones.length) addZone(s); return; }
+  const go = () => { patchSite(s, {zones:ZONE_TPL[k].z.map(name=>({id:uid(), name, team:[]}))}); renderAll(); };
+  const n = count(t=>s.zones.some(z=>z.id===t.zone_id));
+  if(!s.zones.length) return go();
+  confirmBox({title:'Замінити зони?', body:`Поточні зони та їхні команди буде замінено шаблоном «${ZONE_TPL[k].n}».${n?` ${n} ${plural(n,'задача залишиться','задачі залишаться','задач залишаться')} без зони.`:''}`, ok:'Замінити', danger:1, onOk:go});
+}
+const zonePop = id => { const z = (site(S.openSite)||{zones:[]}).zones.find(z=>z.id===id); return z ? pickPop('Команда зони', z.team, 'zTeamToggle', id) : ''; };
+
 function autoGrow(root){ root.querySelectorAll('textarea.ta, textarea.ttl-in').forEach(a=>{ a.style.height='auto'; a.style.height=a.scrollHeight+'px'; }); }
 
 /* ------------------------------------------------------------------ */
 /*  Створення задачі                                                   */
 /* ------------------------------------------------------------------ */
 let DR = null;
+/* об'єкт і зона для нової задачі з активних фільтрів */
+function fromFilters(){
+  const z = onlyFilter('zones',''), s = z && DB.sites.find(s=>zonesOf(s).some(x=>x.id===z));
+  return s ? {site:s.id, zone_id:z} : {site:onlyFilter('sites',''), zone_id:''};
+}
 const onlyFilter = (k, def) => S.f[k].length===1 && S.f[k][0]!=='none' ? S.f[k][0] : def;
 function openCreate(o={}){
   if(!canManage()) return;
-  DR = Object.assign({title:'', desc:'', cat:onlyFilter('cats','install'), site:onlyFilter('sites',''), owner:S.me, team:[], prio:'medium', start:D(1), due:D(3), status:'planned', checklist:[], newSite:null, open:{}, err:'', busy:false}, o);
+  DR = Object.assign({title:'', desc:'', cat:onlyFilter('cats','install'), ...fromFilters(), owner:S.me, team:[], prio:'medium', start:D(1), due:D(3), status:'planned', checklist:[], newSite:null, open:{}, err:'', busy:false}, o);
   renderCreate(); setTimeout(()=>{ const el = $('#crTitle'); el && el.focus(); }, 30);
 }
 function renderCreate(){
@@ -752,6 +822,7 @@ function renderCreate(){
       <div class="fgrid">
         <div class="fld"><label>Категорія</label><select class="box-inp" data-d="cat">${opts(CATS,d.cat)}</select></div>
         <div class="fld"><label>Об’єкт</label><select class="box-inp" data-d="site"><option value="">— Без об’єкта —</option>${opts(DB.sites,d.site,'id','n')}<option value="__new" ${d.newSite?'selected':''}>+ Новий об’єкт…</option></select></div>
+        ${zonesOf(site(d.site)).length?`<div class="fld"><label>Зона</label><select class="box-inp" data-d="zone_id"><option value="">— Без зони —</option>${opts(zonesOf(site(d.site)),d.zone_id,'id','name')}</select></div>`:''}
         <div class="fld"><label>Статус</label><select class="box-inp" data-d="status">${opts(STATUSES,d.status)}</select></div>
         <div class="fld"><label>Відповідальний</label><select class="box-inp" data-d="owner"><option value="">— Не призначено —</option>${opts(USERS,d.owner,'id','n')}</select></div>
         <div class="fld"><label>Дата початку</label><input type="date" class="box-inp" data-d="start" value="${esc(d.start)}"></div>
@@ -794,7 +865,7 @@ async function submitCreate(){
   d.err = ''; d.busy = true; renderCreate();
   try {
     if(d.newSite){ const n = d.newSite; d.site = await insertSite({n:n.n.trim(), adr:n.adr, client:n.client, contact:n.client, phone:n.phone}); d.newSite = null; }
-    const t = await insertTask({title:d.title.trim(), status:d.status, cat:d.cat, prio:d.prio, site:d.site, owner:d.owner, team:d.team, start:d.start, due:d.due, desc:d.desc, checklist:d.checklist.map(c=>({id:uid(), t:c.t, d:false}))});
+    const t = await insertTask({title:d.title.trim(), status:d.status, cat:d.cat, prio:d.prio, site:d.site, zone_id:d.zone_id, owner:d.owner, team:d.team, start:d.start, due:d.due, desc:d.desc, checklist:d.checklist.map(c=>({id:uid(), t:c.t, d:false}))});
     if(DR===d){ DR = null; renderCreate(); }
     renderAll(); toast(`Задачу <b>${t.id}</b> створено в «${ST[t.status].n}»`, 'ok', t.id);
   } catch(e){
@@ -848,7 +919,7 @@ function renderView(){
 function renderFrame(){
   if(iso(new Date())!==TODAY) syncToday();
   document.body.classList.toggle('installer', !canManage());
-  renderSide(); renderViews(); renderBotNav(); renderFbar(); renderView(); if(sheetOpen()) renderSheet(); refreshPop();
+  pruneZones(); renderSide(); renderViews(); renderBotNav(); renderFbar(); renderView(); if(sheetOpen()) renderSheet(); refreshPop();
 }
 function renderAll(){ renderFrame(); if(S.open||S.openSite) renderDrawer(); }
 /* рендер після змін із бази: не перебиває набір тексту й перетягування */
@@ -868,6 +939,8 @@ document.addEventListener('focusout', e=>{
   // порожню назву не зберігаємо — повертаємо попередню
   const el = e.target, o = el.dataset.f ? task(S.open) : el.dataset.s ? site(S.openSite) : null, f = el.dataset.f || el.dataset.s;
   if(o && ['title','n','blocked'].includes(f) && !el.value.trim()) el.value = o[f];
+  if(el.dataset.z && !el.value.trim()){ const z = (site(S.openSite)||{zones:[]}).zones.find(z=>z.id===el.dataset.z); if(z) el.value = z.name; }
+  if(el.dataset.z && TEXT[keyOf('sites',S.openSite)]) S.stale = true; // назва зони є і в групах задач нижче
   flushText();
   setTimeout(()=>{ if(S.stale && (S.open||S.openSite) && !typingInDrawer()) renderDrawer(); }, 300);
 });
@@ -901,9 +974,11 @@ function closePop(){ $('#pop').hidden = true; POP = null; }
 function refreshPop(){
   if(!POP) return; const p = $('#pop');
   if(POP.kind.startsWith('f:')) p.innerHTML = filterPop(POP.kind.slice(2));
+  if(POP.kind.startsWith('z:')){ const h = zonePop(POP.kind.slice(2)); if(h) p.innerHTML = h; else closePop(); return; }
   if(POP.kind==='team'){ if(task(S.open)) p.innerHTML = teamPop(); else closePop(); }
 }
-function teamPop(){ const t = task(S.open); return `<div class="ph2">Призначити виконавців</div>`+USERS.map(u=>`<div class="opt" data-act="teamToggle" data-v="${u.id}"><span class="cb ${t.team.includes(u.id)?'on':''}">${ic('check')}</span>${av(u.id)}<span>${esc(u.n)}<br><span class="hint">${esc(u.r)}</span></span><small style="color:${load(u.id)>=CAPACITY?'var(--bad)':''}">${load(u.id)}/${CAPACITY}</small></div>`).join(''); }
+const teamPop = () => pickPop('Призначити виконавців', task(S.open).team, 'teamToggle', '');
+function pickPop(title, picked, act, id){ return `<div class="ph2">${title}</div>`+USERS.map(u=>`<div class="opt" data-act="${act}" data-v="${u.id}" data-id="${esc(id)}"><span class="cb ${picked.includes(u.id)?'on':''}">${ic('check')}</span>${av(u.id)}<span>${esc(u.n)}<br><span class="hint">${esc(u.r)}</span></span><small style="color:${load(u.id)>=CAPACITY?'var(--bad)':''}">${load(u.id)}/${CAPACITY}</small></div>`).join(''); }
 
 /* мій профіль */
 let PROF = null;
@@ -959,12 +1034,23 @@ document.addEventListener('click', e=>{
     case 'open': if(S.drag || (S.dropAt && Date.now()-S.dropAt<220)) return; openTask(id); break;
     case 'closeDrawer': closeDrawer(); break;
     case 'openSite': openSite(id); break;
-    case 'createAtSite': openCreate({site:id}); break;
+    case 'createAtSite': openCreate({site:id, zone_id:''}); break;
     case 'newSite':
       el.disabled = true;
       insertSite({n:'Новий об’єкт'}).then(sid=>{ renderAll(); openSite(sid); setTimeout(()=>{ const x = $('#drawer .ttl-in'); x && (x.focus(), x.select()); }, 50); }, err=>{ el.disabled = false; toast(esc(errText(err)),'warn'); });
       break;
     case 'delSite': { const s = site(S.openSite); confirmBox({title:'Видалити об’єкт?', body:`Об’єкт «${esc(s.n)}» буде видалено.`, ok:'Видалити', danger:1, onOk:()=>remove('sites', s.id, 'Об’єкт видалено')}); break; }
+    // зони об'єкта
+    case 'zToggle': { const s = site(S.openSite); if(s){ patchSite(s, {zonesOn:!s.zonesOn}); renderAll(); } break; }
+    case 'zTpl': { const s = site(S.openSite); if(s) applyZoneTpl(s, v); break; }
+    case 'zAdd': { const s = site(S.openSite); if(s) addZone(s); break; }
+    case 'zDel': { const s = site(S.openSite), z = s && s.zones.find(z=>z.id===v); if(!z) break;
+      const go = () => { patchSite(s, {zones:s.zones.filter(x=>x.id!==v)}); renderAll(); }, n = count(t=>t.zone_id===v);
+      if(n) confirmBox({title:'Видалити зону?', body:`«${esc(z.name)}»: ${n} ${plural(n,'задача залишиться','задачі залишаться','задач залишаться')} на об’єкті без зони.`, ok:'Видалити', danger:1, onOk:go}); else go(); break; }
+    case 'zTeam': if(POP && POP.kind==='z:'+v){ closePop(); break; } openPop(el, zonePop(v), 'z:'+v); break;
+    case 'zTeamToggle': { const s = site(S.openSite); if(!s) break;
+      patchSite(s, {zones:s.zones.map(z=>{ if(z.id!==id) return z; const team = zoneTeam(z); flip(team, v); return {...z, team}; })}); renderAll();
+      if(POP) POP.anchor = document.querySelector(`[data-act="zTeam"][data-v="${CSS.escape(id)}"]`); refreshPop(); break; }
     // фільтри
     case 'fpop': if(POP && POP.anchor===el){ closePop(); break; } openPop(el, filterPop(el.dataset.k), 'f:'+el.dataset.k); break;
     case 'ftoggle': { const k = el.dataset.k; flip(S.f[k], v); renderSide(); renderFbar(); renderView(); POP.anchor = document.querySelector(`[data-act="fpop"][data-k="${k}"]`); refreshPop(); break; }
@@ -1039,6 +1125,11 @@ document.addEventListener('input', e=>{
     if(s==='n' && !v.trim()) return;
     site(S.openSite)[s] = v; queueText('sites', S.openSite, {[s]:v}); debRender(); return;
   }
+  if(el.dataset.z && site(S.openSite)){
+    if(!el.value.trim()) return;
+    const o = site(S.openSite); o.zones = o.zones.map(z=>z.id===el.dataset.z ? {...z, name:el.value} : z);
+    queueText('sites', o.id, {zones:o.zones}); debRender(); return;
+  }
   if(DR){
     if(el.dataset.d && el.tagName!=='SELECT') DR[el.dataset.d] = el.value;
     if(el.dataset.ns) DR.newSite[el.dataset.ns] = el.value;
@@ -1057,13 +1148,13 @@ document.addEventListener('change', e=>{
       if(v===t[k]) return;
       t[k] = v; S.stale = true; patchTask(t, {[k]:v}); renderFrame(); return; // панель оновиться після виходу з поля
     }
-    if(k==='site') setTask(t, {site:v}, {site_id:v});
-    else if(['prio','cat','owner'].includes(k)) setTask(t, {[k]:v});
+    if(k==='site') setTask(t, {site:v, zone_id:''}, {site_id:v, zone_id:''});
+    else if(['prio','cat','owner','zone_id'].includes(k)) setTask(t, {[k]:v});
     return;
   }
   if(DR && el.dataset.d && el.tagName==='SELECT'){
-    if(el.dataset.d==='site' && el.value==='__new'){ DR.newSite = {n:'',adr:'',client:'',phone:''}; DR.site=''; renderCreate(); document.querySelector('[data-ns="n"]').focus(); return; }
-    DR[el.dataset.d] = el.value; if(el.dataset.d==='site') DR.newSite = null;
+    if(el.dataset.d==='site' && el.value==='__new'){ DR.newSite = {n:'',adr:'',client:'',phone:''}; DR.site=''; DR.zone_id=''; renderCreate(); document.querySelector('[data-ns="n"]').focus(); return; }
+    DR[el.dataset.d] = el.value; if(el.dataset.d==='site'){ DR.newSite = null; DR.zone_id = ''; }
     renderCreate();
   }
 });
@@ -1076,7 +1167,7 @@ document.addEventListener('keydown', e=>{
       e.preventDefault();
       const st = el.dataset.status, idea = st==='idea', title = el.value.trim(), open = e.shiftKey;
       el.value = ''; if(open){ S.quick = null; renderView(); }
-      insertTask({title, status:st, cat:onlyFilter('cats','other'), site:onlyFilter('sites',''), owner:idea?'':S.me, start:idea?'':D(1), due:idea?'':D(3)})
+      insertTask({title, status:st, cat:onlyFilter('cats','other'), ...fromFilters(), owner:idea?'':S.me, start:idea?'':D(1), due:idea?'':D(3)})
         .then(t=>{ renderAll(); if(open) openTask(t.id); }, err=>{ const q = $('#qin'); if(q && !q.value) q.value = title; toast(esc(errText(err)),'warn'); });
       return;
     }
@@ -1086,7 +1177,7 @@ document.addEventListener('keydown', e=>{
   const enter = {ckIn:'ckAdd', dCkIn:'dCkAdd', confIn:'confYes', pfName:'confYes'}[el.id];
   if(enter && e.key==='Enter'){ e.preventDefault(); if(DR && (e.ctrlKey||e.metaKey)) submitCreate(); else document.querySelector(`[data-act="${enter}"]`).click(); return; }
   if(el.id==='cmtIn' && e.key==='Enter' && (e.ctrlKey||e.metaKey)){ e.preventDefault(); sendComment(); return; }
-  if(el.classList.contains('ttl-in') && e.key==='Enter'){ e.preventDefault(); el.blur(); return; }
+  if((el.classList.contains('ttl-in') || el.dataset.z) && e.key==='Enter'){ e.preventDefault(); el.blur(); return; }
   if(DR && !CONF && e.key==='Enter' && (e.ctrlKey||e.metaKey)){ e.preventDefault(); submitCreate(); return; }
   if(DR && el.id==='crTitle' && e.key==='Enter'){ e.preventDefault(); return; }
   if(e.key==='Escape'){
@@ -1118,6 +1209,12 @@ function endDrag(){ const was = S.drag; cleanupDrag(); if(was){ S.dropAt = Date.
 // never fired (interrupted / cancelled / touch) can't wedge card opening.
 document.addEventListener('pointerdown', ()=>{ if(S.drag) cleanupDrag(); }, true);
 document.addEventListener('dragstart', e=>{
+  const g = e.target.closest && e.target.closest('.grip');
+  if(g){
+    const r = g.closest('.urow'); S.drag = 'zone:'+r.dataset.zrow; r.classList.add('drag');
+    e.dataTransfer.effectAllowed = 'move'; try{ e.dataTransfer.setData('text/plain', S.drag); e.dataTransfer.setDragImage(r, 12, 18); }catch(_){}
+    closePop(); return;
+  }
   const c = e.target.closest && e.target.closest('.card'); if(!c) return;
   S.drag = c.dataset.id; c.classList.add('drag');
   e.dataTransfer.effectAllowed = 'move'; try{ e.dataTransfer.setData('text/plain', S.drag); }catch(_){}
@@ -1126,6 +1223,12 @@ document.addEventListener('dragstart', e=>{
 document.addEventListener('dragend', endDrag);
 document.addEventListener('dragover', e=>{
   if(!S.drag) return;
+  if(S.drag.startsWith('zone:')){
+    const zl = e.target.closest('#zoneList'); if(!zl) return;
+    e.preventDefault();
+    const before = [...zl.querySelectorAll('.urow:not(.drag)')].find(r=>{ const b = r.getBoundingClientRect(); return e.clientY < b.top + b.height/2; });
+    zl.insertBefore(ph, before||null); return;
+  }
   const col = e.target.closest('.col'); if(!col) return;
   e.preventDefault();
   document.querySelectorAll('.col.over').forEach(x=>x!==col&&x.classList.remove('over')); col.classList.add('over');
@@ -1137,6 +1240,14 @@ document.addEventListener('dragover', e=>{
 });
 document.addEventListener('drop', e=>{
   if(!S.drag) return;
+  if(S.drag.startsWith('zone:')){
+    const s = site(S.openSite), zl = e.target.closest('#zoneList'); if(!s || !zl) return;
+    e.preventDefault();
+    const zid = S.drag.slice(5), z = s.zones.find(z=>z.id===zid), idx = [...zl.querySelectorAll('.urow:not(.drag), .ph')].indexOf(ph);
+    cleanupDrag(); if(!z || idx<0) return;
+    const zones = s.zones.filter(x=>x!==z); zones.splice(idx, 0, z);
+    patchSite(s, {zones}); renderAll(); return;
+  }
   const t = task(S.drag), col = e.target.closest('.col'); if(!t || !col) return;
   e.preventDefault();
   const st = col.dataset.status;
